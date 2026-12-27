@@ -1,0 +1,245 @@
+name: SBOM Generation
+
+on:
+  push:
+    branches: [master, dev]
+    paths-ignore:
+      - '**.md'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  sbom-maven:
+    name: Generate Maven SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 1.8
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '8'
+          cache: maven
+
+      - name: Build with Docker profile and generate SBOM
+        run: mvn clean package -Pdocker -DskipTests -B
+
+      - name: Validate CycloneDX SBOM
+        run: |
+          # Validate the SBOM against the CycloneDX schema
+          docker run --rm -v $(pwd)/target:/work \\
+            cyclonedx/cyclonedx-cli validate --input-file /work/sbom.json
+
+      - name: Display SBOM summary
+        run: |
+          echo "=== SBOM Summary ==="
+          cat target/sbom.json | jq '.metadata.component |
+            {name, version, type}'
+          echo ""
+          echo "Total components: $(cat target/sbom.json | jq '.components | length')"
+          echo "Serial number: $(cat target/sbom.json | jq -r '.serialNumber')"
+
+      - name: Upload Maven SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-sbom
+          path: target/sbom.json
+          retention-days: 90
+
+  sbom-docker:
+    name: Generate Docker Image SBOMs
+    runs-on: ubuntu-latest
+    needs: sbom-maven
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 1.8
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '8'
+          cache: maven
+
+      - name: Build Maven with Docker profile
+        run: mvn clean install -Pdocker -DskipTests -B
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and generate SBOM for Tomcat image
+        id: tomcat-sbom
+        uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          image: owasp/security-shepherd:${{ github.sha }}
+          output-file: ${{ github.workspace }}/target/tomcat-sbom.cyclonedx.json
+          path: ./
+
+      - name: Build and generate SBOM for MariaDB image
+        id: mariadb-sbom
+        uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          image: owasp/security-shepherd_mariadb:${{ github.sha }}
+          output-file: ${{ github.workspace }}/target/mariadb-sbom.cyclonedx.json
+          path: ./docker/mariadb
+
+      - name: Build and generate SBOM for MongoDB image
+        id: mongodb-sbom
+        uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          image: owasp/security-shepherd_mongo:${{ github.sha }}
+          output-file: ${{ github.workspace }}/target/mongodb-sbom.cyclonedx.json
+          path: ./docker/mongo
+
+      - name: Validate Docker SBOMs
+        run: |
+          echo "=== Validating Docker SBOMs ==="
+          for sbom in target/*-sbom.cyclonedx.json; do
+            echo "Validating $sbom..."
+            docker run --rm -v $(pwd)/target:/work \\
+              cyclonedx/cyclonedx-cli validate --input-file /work/$(basename $sbom)
+          done
+
+      - name: Display Docker SBOM summaries
+        run: |
+          echo "=== Docker SBOM Summaries ==="
+          for sbom in target/*-sbom.cyclonedx.json; do
+            echo ""
+            echo "--- $sbom ---"
+            cat "$sbom" | jq '.metadata.component | {name, version}'
+            echo "Components: $(cat "$sbom" | jq '.components | length')"
+          done
+
+      - name: Upload Docker SBOMs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-sboms
+          path: |
+            target/*-sbom.cyclonedx.json
+          retention-days: 90
+
+  sbom-attest:
+    name: Sign and Attest SBOMs
+    runs-on: ubuntu-latest
+    needs: [sbom-maven, sbom-docker]
+    if: github.event_name != 'pull_request'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Maven SBOM
+        uses: actions/download-artifact@v4
+        with:
+          name: maven-sbom
+          path: ./sbom-artifacts
+
+      - name: Download Docker SBOMs
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-sboms
+          path: ./sbom-artifacts
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest Maven SBOM
+        run: |
+          echo "=== Attesting Maven SBOM ==="
+          # Create a dummy artifact reference for demonstration
+          # In production, this would be the actual built WAR file digest
+          cosign attest \
+            --predicate sbom-artifacts/sbom.json \
+            --type cyclonedx \
+            --yes \
+            "owasp/security-shepherd-maven:${{ github.sha }}"
+
+      - name: Attest Docker SBOMs
+        run: |
+          echo "=== Attesting Docker SBOMs ==="
+          for sbom in sbom-artifacts/*-sbom.cyclonedx.json; do
+            name=$(basename "$sbom" .cyclonedx.json)
+            echo "Attesting $name..."
+            cosign attest \
+              --predicate "$sbom" \
+              --type cyclonedx \
+              --yes \
+              "owasp/security-shepherd-$name:${{ github.sha }}"
+          done
+
+      - name: Upload attestation bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-attestations
+          path: |
+            ~/.cosign/
+          retention-days: 90
+
+  sbom-summary:
+    name: SBOM Generation Summary
+    runs-on: ubuntu-latest
+    needs: [sbom-maven, sbom-docker]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all SBOM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./sbom-artifacts
+
+      - name: Generate SBOM summary report
+        run: |
+          echo "# SBOM Generation Report" > sbom-report.md
+          echo "" >> sbom-report.md
+          echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> sbom-report.md
+          echo "Commit: ${{ github.sha }}" >> sbom-report.md
+          echo "" >> sbom-report.md
+          echo "## SBOM Files Generated" >> sbom-report.md
+          echo "" >> sbom-report.md
+          
+          find sbom-artifacts -name "*.json" -type f | while read sbom; do
+            name=$(basename "$sbom")
+            components=$(cat "$sbom" | jq '.components | length' 2>/dev/null || echo "N/A")
+            echo "- **$name**: $components components" >> sbom-report.md
+          done
+          
+          echo "" >> sbom-report.md
+          echo "## Next Steps" >> sbom-report.md
+          echo "" >> sbom-report.md
+          echo "1. SBOMs are stored as GitHub Actions artifacts (90-day retention)" >> sbom-report.md
+          echo "2. For production: attach SBOMs to GitHub Releases" >> sbom-report.md
+          echo "3. For production: push SBOM attestations to container registry" >> sbom-report.md
+          echo "4. Integrate with OWASP Dependency-Track for continuous monitoring" >> sbom-report.md
+          
+      - name: Upload SBOM summary report
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-report
+          path: sbom-report.md
+          retention-days: 30
+
+      - name: Comment on PR with SBOM summary
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const report = fs.readFileSync('sbom-report.md', 'utf8');
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '## SBOM Generation Summary\\n\\n' + report
+            });
