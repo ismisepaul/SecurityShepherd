@@ -1,10 +1,14 @@
 package servlets;
 
-import com.mongodb.MongoClient;
+import com.mongodb.client.MongoClient;
 import dbProcs.Constants;
 import dbProcs.Database;
 import dbProcs.MongoDatabase;
 import dbProcs.Setter;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -13,22 +17,20 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.ResourceBundle;
 import java.util.UUID;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -41,8 +43,21 @@ public class Setup extends HttpServlet {
   private static final Logger log = LogManager.getLogger(Setup.class);
   private static final long serialVersionUID = -892181347446991016L;
 
+  static final String UPGRADE_FROM_V3_0_SCRIPT = "updatev3_0tov3_1.sql";
+  static final String UPGRADE_MOBILE_MODULES_SCRIPT = "updatev3_1_mobilemodules.sql";
+
+  private static volatile Boolean installedCached = null;
+
   public void doPost(HttpServletRequest request, HttpServletResponse response)
       throws ServletException, IOException {
+    // Setup can drop the core database and point the platform at another database server, so it
+    // must never run on an installed instance. Its token file is deleted after setup completes.
+    if (isInstalled()) {
+      log.warn("Refused setup request: Security Shepherd is already installed");
+      response.sendError(HttpServletResponse.SC_NOT_FOUND);
+      return;
+    }
+
     // Translation Stuff
     Locale locale = new Locale(Validate.validateLanguage(request.getSession()));
 
@@ -79,14 +94,14 @@ public class Setup extends HttpServlet {
     if (hasDBFile) {
       // Db auth file exists, try to load from it
 
-      if (!dbHost.isEmpty() || !dbPort.isEmpty()) {
-        // One of db host and db port are missing, we can't handle this situation!
+      if (dbHost.isEmpty() != dbPort.isEmpty()) {
+        // Only one of db host and db port provided, we need both or neither
 
         htmlOutput += "If you override db host and db port, both must be entered!";
         validateInput = false;
         connectionURL = "";
-      } else if (dbHost.isEmpty() || dbPort.isEmpty()) {
-        // Both db host and db port are missing, good, load from props file instead
+      } else if (dbHost.isEmpty() && dbPort.isEmpty()) {
+        // Both db host and db port are missing, load from props file instead
         connectionURL = mysql_props.getProperty("databaseConnectionURL");
         String databaseSchema = mysql_props.getProperty("databaseSchema");
 
@@ -96,7 +111,7 @@ public class Setup extends HttpServlet {
         }
       } else {
         // Override db properties from request parameters
-        connectionURL = "jdbc:mysql://" + dbHost + ":" + dbPort + "/";
+        connectionURL = "jdbc:mariadb://" + dbHost + ":" + dbPort + "/";
 
         // Store the overridden data in properties file
         saveMysqlProperties = true;
@@ -108,7 +123,7 @@ public class Setup extends HttpServlet {
       }
       driverType = mysql_props.getProperty("DriverType");
       if (driverType == null) {
-        driverType = "org.gjt.mm.mysql.Driver";
+        driverType = "org.mariadb.jdbc.Driver";
       }
       if (dbUser.isEmpty()) {
         dbUser = mysql_props.getProperty("databaseUsername");
@@ -123,8 +138,8 @@ public class Setup extends HttpServlet {
         }
       }
     } else {
-      connectionURL = "jdbc:mysql://" + dbHost + ":" + dbPort + "/";
-      driverType = "org.gjt.mm.mysql.Driver";
+      connectionURL = "jdbc:mariadb://" + dbHost + ":" + dbPort + "/";
+      driverType = "org.mariadb.jdbc.Driver";
       dbOptions = "useUnicode=true&character_set_server=utf8mb4";
       validateInput = true;
       saveMysqlProperties = true;
@@ -157,8 +172,6 @@ public class Setup extends HttpServlet {
 
       log.debug("Starting database setup...");
 
-      String auth = "";
-
       String enableMongoChallenge = request.getParameter("enableMongoChallenge");
 
       String enableUnsafeLevels = request.getParameter("unsafeLevels");
@@ -178,41 +191,46 @@ public class Setup extends HttpServlet {
       mongoProp.append("serverSelectionTimeout=30000");
       mongoProp.append("\n");
 
-      try {
-        auth = new String(Files.readAllBytes(Paths.get(Constants.SETUP_AUTH)));
-      } catch (NoSuchFileException e) {
-        // Auth file could not be found.
-        htmlOutput += "Auth file could not be found";
-        log.error("Auth file could not be found: " + e.toString());
-      }
-
-      if (auth == "") {
-        // No auth loaded, could be because user never reloaded setup page after an
-        // error. Generate it again
-        log.debug("Generating auth file");
-
+      if (!isValidSetupAuth(dbAuth)) {
+        // The supplied auth data was incorrect. If the token file is missing, generate it again
+        // so the setup page can be reloaded and retried
         generateAuth();
-      }
 
-      if (!auth.equals(dbAuth)) {
-        log.debug("Invalid auth supplied");
-
-        // The supplied auth data was incorrect
         htmlOutput += bundle.getString("generic.text.setup.authentication.failed");
-        log.error("Authorization mismatch: " + auth + " does not equal " + dbAuth);
+        log.error("Setup authorization failed");
 
       } else {
-        // Test the user's entered database properties
+        // Test the user's entered database properties. Use DriverManager directly instead of
+        // the pool: setup is a one-shot credential check that runs before database.properties
+        // exists, and routing it through a pooled DataSource keyed on (url, user) would
+        // silently reuse a stale pool when the password changes between setup attempts.
+        //
+        // Append connectTimeout=5000 so a typo'd host or unreachable port fails fast (matching
+        // ConnectionPool's 5s default) instead of hanging on the OS's default TCP connect
+        // timeout — DriverManager has no built-in timeout and the setup page would otherwise
+        // appear to freeze.
         Boolean connectionSuccess = false;
         log.debug("Attempting to connect to database");
 
-        try {
-          Connection conn =
-              Database.getConnection(driverType, connectionURL, dbOptions, dbUser, dbPass);
-          Database.closeConnection(conn);
-          connectionSuccess = true;
-          log.debug("Database connection successful");
+        String testJdbcUrl;
+        if (dbOptions != null && !dbOptions.isEmpty()) {
+          testJdbcUrl = connectionURL + "?" + dbOptions + "&connectTimeout=5000";
+        } else {
+          testJdbcUrl = connectionURL + "?connectTimeout=5000";
+        }
 
+        try {
+          Class.forName(driverType);
+
+          try (Connection conn = DriverManager.getConnection(testJdbcUrl, dbUser, dbPass)) {
+            connectionSuccess = true;
+            log.debug("Database connection successful");
+          }
+        } catch (ClassNotFoundException e) {
+          log.error("Could not load JDBC driver: " + driverType, e);
+          htmlOutput =
+              bundle.getString("generic.text.setup.connection.failed")
+                  + ": Could not load JDBC driver";
         } catch (SQLException e) {
           htmlOutput += bundle.getString("generic.text.setup.connection.failed") + e.getMessage();
 
@@ -221,7 +239,7 @@ public class Setup extends HttpServlet {
         }
 
         if (!connectionSuccess) {
-          htmlOutput += bundle.getString("generic.text.setup.connection.failed");
+          // htmlOutput already set by the catch block above; do not append again
         } else {
           // Write the user's entered mysql database properties to file
 
@@ -259,18 +277,24 @@ public class Setup extends HttpServlet {
             // Writing db file succeeded
 
             try {
-              if (dbOverride.equalsIgnoreCase("override")) {
+              if ("override".equalsIgnoreCase(dbOverride)) {
                 executeSqlScript();
                 htmlOutput =
                     bundle.getString("generic.text.setup.success")
                         + " "
                         + bundle.getString("generic.text.setup.success.overwrittendb");
-              } else if (dbOverride.equalsIgnoreCase("upgrade")) {
-                executeUpdateScript();
+              } else if ("upgrade".equalsIgnoreCase(dbOverride)) {
+                executeUpdateScript(UPGRADE_FROM_V3_0_SCRIPT);
                 htmlOutput =
                     bundle.getString("generic.text.setup.success")
                         + " "
                         + bundle.getString("generic.text.setup.success.updatedb");
+              } else if ("upgrade-mobile".equalsIgnoreCase(dbOverride)) {
+                executeUpdateScript(UPGRADE_MOBILE_MODULES_SCRIPT);
+                htmlOutput =
+                    bundle.getString("generic.text.setup.success")
+                        + " "
+                        + bundle.getString("generic.text.setup.success.updatedbmobile");
               } else {
                 htmlOutput = bundle.getString("generic.text.setup.success");
               }
@@ -285,9 +309,10 @@ public class Setup extends HttpServlet {
             // Clean up File as it is not needed anymore. Will Cause a new one to be
             // generated next time too
             removeAuthFile();
+            resetInstalledCache();
           }
 
-          if (enableMongoChallenge.equalsIgnoreCase("enable")) {
+          if ("enable".equalsIgnoreCase(enableMongoChallenge)) {
             if (!Validate.isValidPortNumber(mongodbPort)) {
               htmlOutput = bundle.getString("generic.text.setup.error.valid.port");
               FileUtils.deleteQuietly(new File(Constants.MYSQL_DB_PROP));
@@ -315,7 +340,7 @@ public class Setup extends HttpServlet {
             }
           }
 
-          if (enableUnsafeLevels.equalsIgnoreCase("enable")) {
+          if ("enable".equalsIgnoreCase(enableUnsafeLevels)) {
             openUnsafeLevels();
             if (!executeCreateChallengeFile()) {
               htmlOutput = bundle.getString("generic.text.setup.file.failed");
@@ -353,27 +378,88 @@ public class Setup extends HttpServlet {
     out.close();
   }
 
+  /**
+   * Validates that db host and port are either both provided or both empty. Returns null if valid,
+   * or an error message if invalid.
+   */
+  static String validateHostPort(String dbHost, String dbPort) {
+    if (dbHost == null) dbHost = "";
+    if (dbPort == null) dbPort = "";
+    if (dbHost.isEmpty() != dbPort.isEmpty()) {
+      return "If you override db host and db port, both must be entered!";
+    }
+    return null;
+  }
+
+  /**
+   * Checks the token supplied with a setup request against the one in {@link Constants#SETUP_AUTH}.
+   * Fails closed: a missing, unreadable or empty token file, or an empty supplied token, never
+   * matches.
+   */
+  static boolean isValidSetupAuth(String suppliedAuth) {
+    if (suppliedAuth == null || suppliedAuth.trim().isEmpty()) {
+      return false;
+    }
+
+    String expectedAuth;
+    try {
+      expectedAuth =
+          new String(Files.readAllBytes(Paths.get(Constants.SETUP_AUTH)), StandardCharsets.UTF_8)
+              .trim();
+    } catch (IOException e) {
+      log.error("Could not read setup auth file: " + e.toString());
+      return false;
+    }
+
+    if (expectedAuth.isEmpty()) {
+      log.error("Setup auth file " + Constants.SETUP_AUTH + " is empty");
+      return false;
+    }
+
+    return MessageDigest.isEqual(
+        expectedAuth.getBytes(StandardCharsets.UTF_8),
+        suppliedAuth.trim().getBytes(StandardCharsets.UTF_8));
+  }
+
   public static boolean isInstalled() {
-    boolean isInstalled = false;
+    Boolean cached = installedCached;
+    if (cached != null) {
+      return cached;
+    }
 
-    Properties prop = getDBProps();
-
-    if (prop != null) {
-
-      try (Connection coreConnection = Database.getCoreConnection(null)) {
-        if (coreConnection != null) {
-          isInstalled = true;
-        }
-      } catch (SQLException e) {
-        log.info("isInstalled got SQL exception " + e.toString() + ", assuming not installed.");
+    synchronized (Setup.class) {
+      cached = installedCached;
+      if (cached != null) {
+        return cached;
       }
-    }
 
-    if (!isInstalled) {
-      generateAuth();
-    }
+      boolean installed = false;
 
-    return isInstalled;
+      Properties prop = getDBProps();
+
+      if (prop != null) {
+        try (Connection coreConnection = Database.getCoreConnection(null)) {
+          if (coreConnection != null) {
+            installed = true;
+          }
+        } catch (SQLException e) {
+          log.info("isInstalled got SQL exception " + e.toString() + ", assuming not installed.");
+        }
+      }
+
+      if (installed) {
+        installedCached = true;
+      } else {
+        generateAuth();
+      }
+
+      return installed;
+    }
+  }
+
+  /** Clear the cached installation status so the next call re-evaluates. */
+  public static void resetInstalledCache() {
+    installedCached = null;
   }
 
   public static Properties getDBProps() {
@@ -396,7 +482,7 @@ public class Setup extends HttpServlet {
     }
   }
 
-  private static void generateAuth() {
+  static void generateAuth() {
     try {
       if (!Files.exists(Paths.get(Constants.SETUP_AUTH), LinkOption.NOFOLLOW_LINKS)) {
         UUID randomUUID = UUID.randomUUID();
@@ -406,7 +492,7 @@ public class Setup extends HttpServlet {
             Paths.get(Constants.SETUP_AUTH),
             randomUUID.toString().getBytes(),
             StandardOpenOption.CREATE);
-        log.info("Generated UUID " + randomUUID + " in " + Constants.SETUP_AUTH);
+        log.info("Generated a new setup auth token in " + Constants.SETUP_AUTH);
       }
     } catch (IOException e) {
       log.fatal("Unable to generate auth: " + e.getMessage());
@@ -429,17 +515,21 @@ public class Setup extends HttpServlet {
     String data = FileUtils.readFileToString(file, Charset.defaultCharset());
 
     log.debug("Initializing core database");
-    Connection databaseConnection = Database.getDatabaseConnection(null, true);
-    Statement psProcToexecute = databaseConnection.createStatement();
-    psProcToexecute.executeUpdate(data);
+    try (Connection databaseConnection = Database.getDatabaseConnection(null, true)) {
+      try (Statement psProcToexecute = databaseConnection.createStatement()) {
+        psProcToexecute.executeUpdate(data);
+      }
 
-    file =
-        new File(getClass().getClassLoader().getResource("/database/moduleSchemas.sql").getFile());
-    data = FileUtils.readFileToString(file, Charset.defaultCharset());
-    log.debug("Initializing module database");
+      file =
+          new File(
+              getClass().getClassLoader().getResource("/database/moduleSchemas.sql").getFile());
+      data = FileUtils.readFileToString(file, Charset.defaultCharset());
+      log.debug("Initializing module database");
 
-    psProcToexecute = databaseConnection.createStatement();
-    psProcToexecute.executeUpdate(data);
+      try (Statement psProcToexecute = databaseConnection.createStatement()) {
+        psProcToexecute.executeUpdate(data);
+      }
+    }
   }
 
   private synchronized void executeMongoScript() throws IOException {
@@ -458,19 +548,27 @@ public class Setup extends HttpServlet {
     }
   }
 
-  private synchronized void executeUpdateScript() throws IOException, SQLException {
-
-    File file =
-        new File(
-            getClass().getClassLoader().getResource("/database/updatev3_0tov3_1.sql").getFile());
+  static synchronized void executeUpdateScript(String scriptName) throws IOException, SQLException {
 
     String data;
+    try (InputStream script = Setup.class.getResourceAsStream("/database/" + scriptName)) {
+      if (script == null) {
+        throw new IOException("Could not find upgrade script " + scriptName);
+      }
+      data = new String(script.readAllBytes(), StandardCharsets.UTF_8);
+    }
 
-    data = FileUtils.readFileToString(file, Charset.defaultCharset());
-
-    Connection databaseConnection = Database.getDatabaseConnection(null, true);
-    Statement psProcToexecute = databaseConnection.createStatement();
-    psProcToexecute.executeUpdate(data);
+    try (Connection databaseConnection = Database.getDatabaseConnection(null, true);
+        Statement psProcToexecute = databaseConnection.createStatement()) {
+      // coreSchema.sql runs SET AUTOCOMMIT=0 and leaves the pooled connection that way
+      if (!databaseConnection.getAutoCommit()) {
+        databaseConnection.setAutoCommit(true);
+      }
+      boolean isResultSet = psProcToexecute.execute(data);
+      while (isResultSet || psProcToexecute.getUpdateCount() != -1) {
+        isResultSet = psProcToexecute.getMoreResults();
+      }
+    }
   }
 
   private synchronized void openUnsafeLevels() {

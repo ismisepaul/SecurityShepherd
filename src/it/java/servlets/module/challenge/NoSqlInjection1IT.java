@@ -1,17 +1,20 @@
 package servlets.module.challenge;
 
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
-import dbProcs.GetterTest;
+import dbProcs.GetterIT;
 import dbProcs.Setter;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.sql.SQLException;
-import javax.servlet.ServletException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -33,17 +36,18 @@ public class NoSqlInjection1IT extends Mockito {
   @Mock private MockHttpServletResponse response;
 
   /** Creates DB or Restores DB to Factory Defaults before running tests */
-  @BeforeClass
+  @BeforeAll
   public static void resetDatabase() throws IOException, SQLException {
     TestProperties.setTestPropertiesFileDirectory(log);
 
     TestProperties.createMysqlResource();
     TestProperties.createMongoResource();
 
-    TestProperties.executeSql(log);
+    TestProperties.ensureSchemaReady(log);
+    TestProperties.reseedTestData();
   }
 
-  @Before
+  @BeforeEach
   public void setup() {
     request = new MockHttpServletRequest();
     response = new MockHttpServletResponse();
@@ -101,7 +105,7 @@ public class NoSqlInjection1IT extends Mockito {
   @Test
   public void testLevelValidAnswer() throws Exception {
 
-    GetterTest.verifyTestUser(applicationRoot, USERNAME, USERNAME);
+    GetterIT.verifyTestUser(applicationRoot, USERNAME, USERNAME);
     log.debug("Signing in as " + USERNAME + " Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, USERNAME, USERNAME, null, LANG);
     log.debug("Login Servlet Complete, Getting CSRF Token");
@@ -125,6 +129,30 @@ public class NoSqlInjection1IT extends Mockito {
         log.fatal(message);
         fail(message);
       }
+    }
+  }
+
+  /** The level keeps answering after the first submission (#992) */
+  @Test
+  public void testLevelAnswersRepeatedSubmissions() throws Exception {
+    GetterIT.verifyTestUser(applicationRoot, USERNAME, USERNAME);
+    TestProperties.loginDoPost(log, request, response, USERNAME, USERNAME, null, LANG);
+    String csrfToken = response.getCookie("token").getValue();
+    Cookie[] cookies = response.getCookies();
+    HttpSession session = request.getSession();
+
+    for (int i = 1; i <= 3; i++) {
+      request = new MockHttpServletRequest();
+      request.setSession(session);
+      request.setCookies(cookies);
+      response = new MockHttpServletResponse();
+
+      // A fresh response, so 200 (the other test reuses the login response and sees its 302)
+      String servletResponse = moduleDoPost(NOSQL_ATTACK, csrfToken, 200);
+
+      assertTrue(
+          servletResponse.contains("Marlo</td><td>Baltimore</td></tr><tr><td>b6c02"),
+          "Submission " + i + " did not return the result: " + servletResponse);
     }
   }
 }
