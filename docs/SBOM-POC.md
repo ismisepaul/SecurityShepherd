@@ -40,6 +40,20 @@ docker buildx imagetools inspect "owasp/security-shepherd@$digest" \
   --format '{{ json (index .Provenance "linux/amd64").SLSA }}'
 ```
 
+### JDK/JRE coverage
+
+BuildKit's default SBOM generator is Syft-based. Current Syft versions can detect OpenJDK and Oracle JVM installations from their `release` files and Java binaries, so the Temurin runtime may be included. This is not guaranteed: BuildKit scans the final stage by default, and a manually installed runtime without detectable metadata can still be missed.
+
+Check the published SBOM explicitly rather than assuming the JDK is present:
+
+```bash
+docker buildx imagetools inspect "owasp/security-shepherd:$TAG" \
+  --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > /tmp/shepherd.spdx.json
+grep -iE 'openjdk|temurin|/opt/java/openjdk' /tmp/shepherd.spdx.json
+```
+
+If the runtime is absent, use a base image that supplies its SBOM or enable Syft's JVM cataloging in the generator; scanning earlier build stages with `BUILDKIT_SBOM_SCAN_STAGE` only helps when the JDK is in those stages.
+
 For an existing CycloneDX SBOM, Cosign can attach a signed in-toto attestation to the image digest:
 
 ```bash

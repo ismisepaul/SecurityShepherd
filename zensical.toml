@@ -43,6 +43,7 @@ nav = [
   { "Security" = [
     { "Verifying the images" = "verifying-images.md" },
     { "Vulnerability management" = "vulnerability-management.md" },
+    { "SBOM and OCI attestation" = "SBOM-POC.md" },
   ] },
   { "Reference" = [
     { "Configuration" = "configuration.md" },
