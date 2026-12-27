@@ -27,6 +27,8 @@ SBOMs are generated as part of the Maven build lifecycle (bound to the `package`
 </plugin>
 ```
 
+The Docker profile also includes an explicit `plexus-utils` plugin dependency so the legacy `keytool-maven-plugin` works with Maven 3.9 CI runners.
+
 ### 2. Multi-Format Support
 
 The PoC generates SBOMs in CycloneDX JSON format (security-focused). For compliance use cases, SPDX format can be added.
@@ -39,12 +41,12 @@ SBOMs are validated against the CycloneDX schema before being published:
 - name: Validate CycloneDX SBOM
   run: |
     docker run --rm -v $(pwd)/target:/work \\
-      cyclonedx/cyclonedx-cli validate --input-file /work/sbom.json
+      cyclonedx/cyclonedx-cli validate --input-file /work/sbom.json --input-version v1_5 --fail-on-errors
 ```
 
 ### 4. Signing and Attestation
 
-SBOMs are signed and attested using Cosign, binding them to artifact digests:
+SBOMs can be signed and attested using Cosign, binding them to artifact digests. This job is manual-only because it requires images to have been pushed to a registry:
 
 ```yaml
 - name: Attest SBOM
@@ -71,7 +73,7 @@ The main SBOM generation workflow with the following jobs:
 
 1. **sbom-maven**: Generates SBOM for Maven dependencies during build
 2. **sbom-docker**: Generates SBOMs for all Docker images (Tomcat, MariaDB, MongoDB)
-3. **sbom-attest**: Signs and attests SBOMs using Cosign
+3. **sbom-attest**: Manual-only Cosign attestation for pushed registry images
 4. **sbom-summary**: Generates a summary report and comments on PRs
 
 ### Existing Workflows
