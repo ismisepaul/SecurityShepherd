@@ -100,7 +100,7 @@ catch(SQLException e)
 										}
 										catch(SQLException e)
 										{
-											ShepherdLogManager.logEvent(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), "Error occured when manipulating classList: " + e.toString());
+											ShepherdLogManager.logEvent(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), "Error occurred when manipulating classList: " + e.toString());
 											showClasses = false;
 										}
 									}
@@ -149,12 +149,12 @@ catch(SQLException e)
 	$("#theForm").submit(function(){
 		//Get Data
 		var theClass = $("#classId").val();
-		var theUserName = $("#userName").attr('value');
-		var thePassWord = $('#passWord').attr('value');
-		var thePassWordConfirm = $('#passWordConfirm').attr('value');
-		var theUserAddress = $('#userAddress').attr('value');
-		var theUserAddressCnf = $('#userAddressCnf').attr('value');
-		var theCsrfToken = $('#csrfToken').attr('value');
+		var theUserName = $("#userName").val();
+		var thePassWord = $('#passWord').val();
+		var thePassWordConfirm = $('#passWordConfirm').val();
+		var theUserAddress = $('#userAddress').val();
+		var theUserAddressCnf = $('#userAddressCnf').val();
+		var theCsrfToken = $('#csrfToken').val();
 		//Validation
 		if (theUserName.length == 0 ||
 			thePassWord.length == 0 ||

@@ -1,22 +1,30 @@
 package servlets.module;
 
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
-import dbProcs.GetterTest;
+import dbProcs.GetterIT;
 import dbProcs.Setter;
+import jakarta.servlet.ServletException;
 import java.io.IOException;
 import java.sql.SQLException;
-import javax.servlet.ServletException;
+import java.time.LocalDateTime;
+import java.util.List;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockServletConfig;
+import testUtils.LogCapture;
 import testUtils.TestProperties;
+import utils.CountdownHandler;
 import utils.ModuleBlock;
+import utils.Validate;
 
 public class GetModuleIT {
 
@@ -27,16 +35,17 @@ public class GetModuleIT {
   private MockHttpServletResponse response;
 
   /** Creates DB or Restores DB to Factory Defaults before running tests */
-  @BeforeClass
+  @BeforeAll
   public static void resetDatabase() throws IOException, SQLException {
     TestProperties.setTestPropertiesFileDirectory(log);
 
     TestProperties.createMysqlResource();
 
-    TestProperties.executeSql(log);
+    TestProperties.ensureSchemaReady(log);
+    TestProperties.reseedTestData();
   }
 
-  @Before
+  @BeforeEach
   public void setup() {
     log.debug("Setting Up Blank Request and Response");
     request = new MockHttpServletRequest();
@@ -112,7 +121,7 @@ public class GetModuleIT {
     String userName = "getModule5";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
@@ -161,7 +170,7 @@ public class GetModuleIT {
     String userName = "getModule2";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
@@ -200,7 +209,7 @@ public class GetModuleIT {
     String userName = "getModule1";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
@@ -231,6 +240,70 @@ public class GetModuleIT {
   }
 
   /**
+   * Signs in through the Login servlet and returns the CSRF token, with the session cookies added
+   * to the outgoing request.
+   */
+  private String signIn(String userName) {
+    TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
+    if (response.getCookie("token") == null || response.getCookie("token").getValue().isEmpty()) {
+      fail("No CSRF Token Was Returned from Login Servlet");
+    }
+    request.setCookies(response.getCookies());
+    return response.getCookie("token").getValue();
+  }
+
+  /**
+   * Opening a module is something every player does, so it must not raise the unauthorised admin
+   * access alert (#735)
+   */
+  @Test
+  public void testGetModuleAsPlayerLogsNoAdminAlert()
+      throws SQLException, ServletException, IOException {
+    String moduleId = "0dbea4cb5811fff0527184f99bd5034ca9286f11"; // Insecure Direct Object Ref
+    String levelHash = "fdb94122d0f032821019c7edf09dc62ea21e25ca619ed9107bcc50e4a8dbc100";
+    String userName = "getModule6";
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
+    String csrfToken = signIn(userName);
+
+    try (LogCapture validateLogs = LogCapture.of(Validate.class)) {
+      String moduleAddress = getModuleDoPost(moduleId, csrfToken);
+      assertTrue(
+          moduleAddress.endsWith("lessons/" + levelHash + ".jsp"),
+          "Unexpected module address: " + moduleAddress);
+      assertEquals(List.of(), validateLogs.messagesAtOrAbove(Level.WARN));
+    }
+  }
+
+  /** Admins can still open modules while the CTF isn't running, and players still can't */
+  @Test
+  public void testGetModuleWhenCtfEnded() throws SQLException, ServletException, IOException {
+    String moduleId = "0dbea4cb5811fff0527184f99bd5034ca9286f11"; // Insecure Direct Object Ref
+    String levelHash = "fdb94122d0f032821019c7edf09dc62ea21e25ca619ed9107bcc50e4a8dbc100";
+    String adminName = "getModuleAdmin1";
+    String userName = "getModule7";
+    GetterIT.verifyTestAdmin(applicationRoot, adminName, adminName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
+
+    CountdownHandler.disableStartTime();
+    CountdownHandler.disableLockTime();
+    CountdownHandler.setEndTime(LocalDateTime.now().minusDays(1));
+    try {
+      String adminToken = signIn(adminName);
+      String adminAddress = getModuleDoPost(moduleId, adminToken);
+      assertTrue(
+          adminAddress.endsWith("lessons/" + levelHash + ".jsp"),
+          "Admin should get the module while the CTF has ended, got: " + adminAddress);
+
+      request = new MockHttpServletRequest();
+      response = new MockHttpServletResponse();
+      String userToken = signIn(userName);
+      assertEquals("../blockedMessage.jsp", getModuleDoPost(moduleId, userToken));
+    } finally {
+      CountdownHandler.disableEndTime();
+    }
+  }
+
+  /**
    * This test submits a valid Module Id but with an invalid CSRF Token Pair
    *
    * @throws SQLException
@@ -243,7 +316,7 @@ public class GetModuleIT {
     String userName = "getModule5";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
@@ -284,7 +357,7 @@ public class GetModuleIT {
     String userName = "getModule3";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
@@ -324,7 +397,7 @@ public class GetModuleIT {
     String userName = "getModule4";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);
@@ -361,7 +434,7 @@ public class GetModuleIT {
     String userName = "getModule1";
 
     // Verify User Exists in DB
-    GetterTest.verifyTestUser(applicationRoot, userName, userName);
+    GetterIT.verifyTestUser(applicationRoot, userName, userName);
     // Sign in as Normal User
     log.debug("Signing in as User Through LoginServlet");
     TestProperties.loginDoPost(log, request, response, userName, userName, null, lang);

@@ -100,7 +100,7 @@ if(Validate.validateAdminSession(ses, tokenCookie, tokenParmeter))
 										}
 										catch(SQLException e)
 										{
-											ShepherdLogManager.logEvent(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), "Error occured when manipulating classList: " + e.toString());
+											ShepherdLogManager.logEvent(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), "Error occurred when manipulating classList: " + e.toString());
 											showClasses = false;
 										}
 									}
@@ -140,7 +140,7 @@ if(Validate.validateAdminSession(ses, tokenCookie, tokenParmeter))
 										}
 										catch(SQLException e)
 										{
-											ShepherdLogManager.logEvent(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), "Error occured when manipulating classList: " + e.toString());
+											ShepherdLogManager.logEvent(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), "Error occurred when manipulating classList: " + e.toString());
 											showClasses = false;
 										}
 									}
@@ -185,7 +185,7 @@ if(Validate.validateAdminSession(ses, tokenCookie, tokenParmeter))
 					}
 					else if(ajaxCall.responseText == 'fail')
 					{
-						$("#playerSelect").html("<p><font color='red'>Sorry, but an error occured! Please try again!</font></p>");
+						$("#playerSelect").html("<p><font color='red'>Sorry, but an error occurred! Please try again!</font></p>");
 					}
 					else
 					{
@@ -208,7 +208,7 @@ if(Validate.validateAdminSession(ses, tokenCookie, tokenParmeter))
 		var theCsrfToken = $('#csrfToken').val();
 		var thePlayers = $("#playerId").val();
 		//Validation
-		if (thePlayers == null)
+		if (thePlayers == null || thePlayers.length == 0)
 		{
 			$('#badData').html("<p><strong><font color='red'>All fields are required</font></strong></p>");
 		}

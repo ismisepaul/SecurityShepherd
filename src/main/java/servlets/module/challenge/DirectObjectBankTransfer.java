@@ -1,6 +1,11 @@
 package servlets.module.challenge;
 
 import dbProcs.Database;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.sql.CallableStatement;
@@ -8,11 +13,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.ResourceBundle;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpSession;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import utils.ShepherdLogManager;
@@ -75,8 +75,8 @@ public class DirectObjectBankTransfer extends HttpServlet {
       try {
         String senderAccountNumber = request.getParameter("senderAccountNumber");
         log.debug("Sender Account Number - " + senderAccountNumber);
-        String recieverAccountNumber = request.getParameter("recieverAccountNumber");
-        log.debug("Reciever Account Number - " + recieverAccountNumber);
+        String receiverAccountNumber = request.getParameter("receiverAccountNumber");
+        log.debug("Receiver Account Number - " + receiverAccountNumber);
         String transferAmountString = request.getParameter("transferAmount");
         log.debug("Transfer Amount - " + transferAmountString);
         float tranferAmount = Float.parseFloat(transferAmountString);
@@ -90,14 +90,14 @@ public class DirectObjectBankTransfer extends HttpServlet {
           if ((senderFunds - tranferAmount) > 0) {
             // Check Receiver Account Exists
             try {
-              long recieverAccountBalanace =
-                  DirectObjectBankLogin.getAccountBalance(recieverAccountNumber, applicationRoot);
-              if (recieverAccountBalanace >= 0) {
+              long receiverAccountBalance =
+                  DirectObjectBankLogin.getAccountBalance(receiverAccountNumber, applicationRoot);
+              if (receiverAccountBalance >= 0) {
                 performTransfer = true;
               }
             } catch (Exception e) {
-              log.debug("Reciever Account does not exist. Cancelling");
-              errorMessage = bundle.getString("transfer.error.recieverNotFound");
+              log.debug("Receiver Account does not exist. Cancelling");
+              errorMessage = bundle.getString("transfer.error.receiverNotFound");
             }
           } else {
             errorMessage = bundle.getString("transfer.error.notEnoughCash");
@@ -109,15 +109,16 @@ public class DirectObjectBankTransfer extends HttpServlet {
         String htmlOutput = new String();
         if (performTransfer) {
           log.debug("Valid Data Submitted, transfering Funds...");
-          Connection conn = Database.getChallengeConnection(applicationRoot, "directObjectBank");
-          CallableStatement callstmt = conn.prepareCall("CALL transferFunds(?, ?, ?)");
-          callstmt.setString(1, senderAccountNumber);
-          callstmt.setString(2, recieverAccountNumber);
-          callstmt.setFloat(3, tranferAmount);
-          callstmt.execute();
-          log.debug("Sucessfully ran Transfer Funds procedure.");
+          try (Connection conn =
+                  Database.getChallengeConnection(applicationRoot, "directObjectBank");
+              CallableStatement callstmt = conn.prepareCall("CALL transferFunds(?, ?, ?)")) {
+            callstmt.setString(1, senderAccountNumber);
+            callstmt.setString(2, receiverAccountNumber);
+            callstmt.setFloat(3, tranferAmount);
+            callstmt.execute();
+            log.debug("Successfully ran Transfer Funds procedure.");
+          }
           htmlOutput = bundle.getString("transfer.success");
-          Database.closeConnection(conn);
         } else {
           log.debug("Invalid Data Detected: " + errorMessage);
           htmlOutput = bundle.getString("transfer.error.occurred") + " " + errorMessage;

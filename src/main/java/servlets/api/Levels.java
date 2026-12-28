@@ -1,18 +1,18 @@
 package servlets.api;
 
 import dbProcs.Getter;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.Locale;
-import javax.servlet.ServletException;
-import javax.servlet.annotation.WebServlet;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpSession;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.json.simple.JSONArray;
+import org.json.JSONArray;
 import utils.ModulePlan;
 import utils.Validate;
 
@@ -47,7 +47,7 @@ public class Levels extends HttpServlet {
       }
       theModules = Getter.getModulesJson(userId, floor, locale);
       response.setContentType("application/json");
-      out.write(theModules.toJSONString());
+      out.write(theModules.toString());
     } else {
       if (!validSession) {
         log.debug("Unauthentiated Module List Call");

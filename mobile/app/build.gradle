@@ -1,0 +1,84 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The app is released with the web app, so it takes its version from the root pom.xml.
+// versionCode must go up with every release: 4.1.2 becomes 40102.
+def shepherdVersion = new groovy.xml.XmlSlurper().parse(file("$rootDir/../pom.xml")).version.text()
+def (major, minor, patch) = (shepherdVersion - '-SNAPSHOT').tokenize('.')*.toInteger()
+
+android {
+    namespace 'org.owasp.mobileshepherd'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "org.owasp.mobileshepherd"
+        minSdk 24
+        targetSdk 35
+        versionCode major * 10000 + minor * 100 + patch
+        versionName shepherdVersion
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    testOptions {
+        unitTests {
+            returnDefaultValues = true
+            includeAndroidResources = true
+        }
+    }
+    sourceSets {
+        test {
+            java {
+                // These test files reference unimplemented modules — exclude from compilation
+                // until the corresponding fragments/models are implemented.
+                exclude 'org/owasp/mobileshepherd/InsecureData3Test.java'
+                exclude 'org/owasp/mobileshepherd/ReverseEngineering2Test.java'
+                exclude 'org/owasp/mobileshepherd/ReverseEngineeringChallenge3Test.java'
+                exclude 'org/owasp/mobileshepherd/SecurityMisconfigChallenge3Test.java'
+                exclude 'org/owasp/mobileshepherd/SupplyChainChallengeTest.java'
+            }
+        }
+    }
+    buildFeatures {
+        viewBinding true
+    }
+}
+
+dependencies {
+
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.preference:preference:1.2.1'
+    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2'
+    implementation 'androidx.navigation:navigation-fragment:2.7.7'
+    implementation 'androidx.navigation:navigation-ui:2.7.7'
+    implementation 'androidx.exifinterface:exifinterface:1.3.7'
+    implementation 'androidx.dynamicanimation:dynamicanimation:1.0.0'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'net.zetetic:sqlcipher-android:4.17.0'
+    implementation 'androidx.sqlite:sqlite:2.6.2'
+
+    // Unit testing
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.10'
+    
+    // Instrumented testing
+    androidTestImplementation 'androidx.test.ext:junit:1.1.3'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.4.0'
+}

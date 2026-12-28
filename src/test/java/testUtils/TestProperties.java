@@ -1,12 +1,15 @@
 package testUtils;
 
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.fail;
 
+import dbProcs.ConnectionPool;
 import dbProcs.Constants;
 import dbProcs.Database;
 import dbProcs.Getter;
+import dbProcs.MongoDatabase;
 import dbProcs.Setter;
 import io.github.cdimascio.dotenv.Dotenv;
+import jakarta.servlet.ServletException;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
@@ -15,11 +18,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
-import javax.servlet.ServletException;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -27,7 +30,13 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockServletConfig;
 import servlets.Login;
+import utils.CheatSheetStatus;
+import utils.CountdownHandler;
+import utils.FeedbackStatus;
 import utils.InstallationException;
+import utils.ModulePlan;
+import utils.OpenRegistration;
+import utils.ScoreboardStatus;
 
 public class TestProperties {
 
@@ -38,21 +47,82 @@ public class TestProperties {
     fail(message);
   }
 
-  public static void executeSql(Logger log) throws IOException, SQLException {
+  private static volatile boolean schemaReady = false;
+
+  /**
+   * Build the schema (DDL + static seed data) exactly once per JVM. Subsequent calls are no-ops.
+   * Runs the full coreSchema.sql + moduleSchemas.sql, including DROP SCHEMA — this is fine because
+   * it only happens once per `mvn verify`.
+   */
+  public static synchronized void ensureSchemaReady(Logger log) throws IOException, SQLException {
+    if (!schemaReady) {
+      try (Connection conn = Database.getDatabaseConnection(null, true)) {
+        executeSql(conn);
+      }
+      schemaReady = true;
+    }
+  }
+
+  public static void executeSql(Connection databaseConnection) throws IOException, SQLException {
 
     File file =
         new File(System.getProperty("user.dir") + "/src/main/resources/database/coreSchema.sql");
     String data = FileUtils.readFileToString(file, Charset.defaultCharset());
 
-    Connection databaseConnection = Database.getDatabaseConnection(null, true);
-    Statement psProcToexecute = databaseConnection.createStatement();
-    psProcToexecute.executeUpdate(data);
+    try (Statement psProcToexecute = databaseConnection.createStatement()) {
+      psProcToexecute.executeUpdate(data);
+    }
 
     file =
         new File(System.getProperty("user.dir") + "/src/main/resources/database/moduleSchemas.sql");
     data = FileUtils.readFileToString(file, Charset.defaultCharset());
-    psProcToexecute = databaseConnection.createStatement();
-    psProcToexecute.executeUpdate(data);
+    try (Statement psProcToexecute = databaseConnection.createStatement()) {
+      psProcToexecute.executeUpdate(data);
+    }
+
+    CountdownHandler.forceReload();
+  }
+
+  // CRITICAL: This method must reset ALL mutable data to post-init defaults.
+  // If a new table is added that tests write to, it must be cleaned here.
+  // If a new cache/setting is introduced, its reset must be added here.
+  // All cache mutators used here must fully overwrite prior state (no partial updates).
+  public static void reseedTestData() throws SQLException {
+    try (Connection conn = Database.getCoreConnection("")) {
+      // 1. Clear test-generated data (FK order: children first)
+      try (Statement stmt = conn.createStatement()) {
+        stmt.executeUpdate("DELETE FROM results");
+        stmt.executeUpdate("DELETE FROM medals");
+        stmt.executeUpdate("DELETE FROM users");
+        stmt.executeUpdate("DELETE FROM class");
+      }
+
+      // 2. Reset sequence counters to their per-row initial values
+      try (Statement stmt2 = conn.createStatement()) {
+        stmt2.executeUpdate("UPDATE sequence SET currVal = 282475249 WHERE tableName = 'users'");
+        stmt2.executeUpdate(
+            "UPDATE sequence SET currVal = 282475299 WHERE tableName = 'cheatSheet'");
+        stmt2.executeUpdate("UPDATE sequence SET currVal = 282475249 WHERE tableName = 'class'");
+        stmt2.executeUpdate("UPDATE sequence SET currVal = 282475576 WHERE tableName = 'modules'");
+      }
+
+      // 3. Reset module status to default
+      try (PreparedStatement ps =
+          conn.prepareStatement("UPDATE modules SET moduleStatus = 'open'")) {
+        ps.executeUpdate();
+      }
+    }
+
+    // 4. Reset all cached settings to coreSchema.sql defaults via existing public API.
+    //    Each call updates BOTH the in-memory cache AND the database.
+    CheatSheetStatus.disableForAll();
+    ScoreboardStatus.setScoreboardOpen();
+    FeedbackStatus.setDisabled();
+    OpenRegistration.disable();
+    ModulePlan.setIncrementalFloor();
+    CountdownHandler.disableStartTime();
+    CountdownHandler.disableLockTime();
+    CountdownHandler.disableEndTime();
   }
 
   public static void createFileSystemKey(Logger log, String fileProp, String solutionProp)
@@ -397,9 +467,9 @@ public class TestProperties {
     file.getParentFile().mkdirs();
     FileWriter writer = new FileWriter(file);
     BufferedWriter bw = new BufferedWriter(writer);
-    bw.write("databaseConnectionURL=jdbc:mysql://" + dbHost + ":" + dbPort + "/");
+    bw.write("databaseConnectionURL=jdbc:mariadb://" + dbHost + ":" + dbPort + "/");
     bw.newLine();
-    bw.write("DriverType=org.gjt.mm.mysql.Driver");
+    bw.write("DriverType=org.mariadb.jdbc.Driver");
     bw.newLine();
     bw.write("databaseOptions=useUnicode=true&character_set_server=utf8mb4");
     bw.newLine();
@@ -487,5 +557,45 @@ public class TestProperties {
    */
   public static void deleteMongoResource() {
     FileUtils.deleteQuietly(new File(Constants.MONGO_DB_PROP));
+  }
+
+  /**
+   * Initialize the MySQL/MariaDB connection pool for tests. Call this in @BeforeClass after
+   * createMysqlResource().
+   */
+  public static void initializeConnectionPool() {
+    ConnectionPool.initialize();
+    log.debug("Connection pool initialized for tests");
+  }
+
+  /**
+   * Shutdown the MySQL/MariaDB connection pool after tests. Call this in @AfterClass to clean up
+   * resources.
+   */
+  public static void shutdownConnectionPool() {
+    ConnectionPool.shutdown();
+    log.debug("Connection pool shut down after tests");
+  }
+
+  /** Reset the MySQL/MariaDB connection pool. Useful for tests that need a fresh pool state. */
+  public static void resetConnectionPool() {
+    ConnectionPool.reset();
+    log.debug("Connection pool reset");
+  }
+
+  /** Reset the MongoDB singleton instance. Call this to ensure a clean state for MongoDB tests. */
+  public static void resetMongoSingleton() {
+    MongoDatabase.resetInstance();
+    log.debug("MongoDB singleton reset");
+  }
+
+  /**
+   * Shutdown all database connections (MySQL and MongoDB). Call this in @AfterClass to ensure all
+   * resources are released.
+   */
+  public static void shutdownAllDatabases() {
+    shutdownConnectionPool();
+    resetMongoSingleton();
+    log.debug("All database connections shut down");
   }
 }
