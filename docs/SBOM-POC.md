@@ -10,7 +10,9 @@ The merged upstream `dev` branch contains the canonical SBOM and image-attestati
 mvn clean install -Pdocker -DskipTests -B -DexcludeTestProject=true cyclonedx:makeBom
 ```
 
-The CycloneDX Maven plugin is pinned in `pom.xml`, so the SBOM is generated from the resolved Maven dependency graph during the release build.
+The CycloneDX Maven plugin is pinned in `pom.xml`, so the SBOM is generated from the resolved Maven dependency graph during the release build. The `security_shepherd_war` workflow artifact contains both the WAR and its CycloneDX SBOM; the build fails if the SBOM is missing.
+
+The standalone WAR SBOM describes the WAR's Java dependencies. It does not include the Tomcat, operating-system, or JDK/JRE packages that are present only in the container runtime; those belong to the Docker image SBOM described below.
 
 ## Docker image SBOM and OCI attachment
 

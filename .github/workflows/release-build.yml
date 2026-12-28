@@ -50,11 +50,23 @@ jobs:
           fi
       - name: Build Maven with Docker Profile and Generate SBOM
         run: mvn clean install -Pdocker -DskipTests -B -DexcludeTestProject=true cyclonedx:makeBom
-      - name: Upload WAR File
+      - name: Check WAR SBOM was generated
+        run: |
+          sbom=$(find target -maxdepth 1 -type f \( -name '*cyclonedx.json' -o -name '*cyclonedx.xml' -o -name 'bom.json' -o -name 'bom.xml' \) -print -quit)
+          if [ -z "$sbom" ]; then
+            echo "::error::No CycloneDX SBOM was generated for the WAR"
+            exit 1
+          fi
+          echo "WAR SBOM: $sbom"
+      - name: Upload WAR File and SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: security_shepherd_war
-          path: target/*.war
+          path: |
+            target/*.war
+            target/*.json
+            target/*.xml
+          if-no-files-found: error
       - name: Docker Compose Build
         run: docker compose build
       # The published Tomcat image carries its own SBOM, attached when it is pushed. The database
